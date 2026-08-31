@@ -11,11 +11,23 @@ The browser opens ``/ws/listen?session_id=N`` and then sends:
   ``flush``, ``configure``).
 
 The server replies with JSON events: ``level`` (for the meter), ``speech_start``,
-``partial``, ``recognition`` and ``error``.
+``processing``, ``partial``, ``recognition`` and ``error``.
 
-Transcription runs in a worker thread so a 300 ms Whisper call never blocks the
-event loop -- otherwise the level meter would stutter every time the user
-finished speaking, which reads as the app freezing.
+Why there is a queue
+--------------------
+The obvious implementation transcribes inline, inside the receive loop.  That is
+wrong for the way this application is actually used.  Reading a class register
+means speaking continuously, and an inline ``await transcribe(...)`` stops the
+loop calling ``websocket.receive()`` for the whole inference -- a second or more
+during which incoming audio backs up in the socket buffer and the level meter
+freezes.  Nothing is lost (the detector is driven by samples, not wall-clock),
+but the application looks hung exactly when the user is going fastest.
+
+So the receive loop only ever does cheap work: read frames, run the endpointer,
+push finished utterances onto a queue.  A separate worker task drains that queue
+and transcribes.  Audio keeps flowing, the meter keeps moving, and the user can
+keep reading while earlier utterances are still being recognised.  The queue
+depth is reported to the UI so the backlog is visible rather than mysterious.
 """
 
 from __future__ import annotations
@@ -42,6 +54,10 @@ ws_router = APIRouter()
 #: Level events are frequent; throttle them so the socket carries recognition
 #: results promptly instead of thousands of meter updates.
 LEVEL_INTERVAL_S = 0.1
+#: Beyond this many unprocessed utterances the user is speaking faster than the
+#: machine can transcribe.  We keep accepting them (dropping a student's roll
+#: number is unacceptable) but warn, so the backlog is not a silent surprise.
+QUEUE_WARN_DEPTH = 3
 
 
 class ListenSession:
@@ -69,7 +85,6 @@ class ListenSession:
         self.listening = True
         self.last_level_sent = 0.0
         self.prompt = self._build_prompt()
-        self.last_audio: Optional[np.ndarray] = None
 
     def _build_prompt(self) -> Optional[str]:
         if self.group_id is None or not self.ctx.settings.asr_use_roster_prompt:
@@ -115,20 +130,29 @@ async def listen(websocket: WebSocket, session_id: Optional[int] = Query(None)) 
     state = ListenSession(ctx, session_id)
     loop = asyncio.get_running_loop()
 
+    # Unbounded on purpose: back-pressure here would mean discarding a student's
+    # roll number, which is never the right trade.
+    queue: asyncio.Queue = asyncio.Queue()
+    send_lock = asyncio.Lock()
+
+    async def send(payload: dict) -> None:
+        """Serialise sends: the worker and the receive loop share one socket."""
+        async with send_lock:
+            await websocket.send_json(payload)
+
     if not ctx.engines.ensure_loaded():
-        await websocket.send_json(
+        await send(
             {
                 "type": "error",
                 "code": "asr_unavailable",
                 "message": (
-                    "Speech recognition is not available. "
-                    "Manual entry still works."
+                    "Speech recognition is not available. Manual entry still works."
                 ),
                 "detail": ctx.engines.load_error,
             }
         )
 
-    await websocket.send_json(
+    await send(
         {
             "type": "ready",
             "asr": ctx.engines.status(),
@@ -137,19 +161,21 @@ async def listen(websocket: WebSocket, session_id: Optional[int] = Query(None)) 
         }
     )
 
-    async def handle_utterance(audio: np.ndarray, duration_ms: int, partial: bool) -> None:
+    async def handle_utterance(
+        audio: np.ndarray, duration_ms: int, partial: bool, queued_at: float
+    ) -> None:
         started = time.perf_counter()
         try:
             transcription = await loop.run_in_executor(None, state.transcribe, audio)
         except Exception as exc:  # pragma: no cover - engine-specific
             log.exception("Transcription failed")
-            await websocket.send_json(
+            await send(
                 {"type": "error", "code": "transcribe_failed", "message": str(exc)}
             )
             return
 
         if partial:
-            await websocket.send_json(
+            await send(
                 {
                     "type": "partial",
                     "transcript": transcription.text,
@@ -159,16 +185,20 @@ async def listen(websocket: WebSocket, session_id: Optional[int] = Query(None)) 
             return
 
         if not transcription.text.strip():
-            await websocket.send_json(
-                {"type": "recognition", "result": _empty_result(duration_ms).model_dump(mode="json")}
+            await send(
+                {
+                    "type": "recognition",
+                    "result": _empty_result(duration_ms).model_dump(mode="json"),
+                    "queued": queue.qsize(),
+                }
             )
             return
 
         audio_path = state.store_audio(audio)
-        latency_ms = int((time.perf_counter() - started) * 1000)
+        asr_ms = int((time.perf_counter() - started) * 1000)
 
         if state.group_id is None:
-            await websocket.send_json(
+            await send(
                 {
                     "type": "error",
                     "code": "no_session",
@@ -185,20 +215,52 @@ async def listen(websocket: WebSocket, session_id: Optional[int] = Query(None)) 
                 session_id=state.session_id,
                 group_id=state.group_id,
                 asr_confidence=transcription.confidence,
-                latency_ms=latency_ms,
+                latency_ms=asr_ms,
                 asr_engine=transcription.engine,
                 asr_model=transcription.model,
                 audio_path=audio_path,
             ),
         )
-        await websocket.send_json(
+        await send(
             {
                 "type": "recognition",
                 "result": result.model_dump(mode="json"),
                 "audio_duration_ms": duration_ms,
                 "asr_latency_ms": transcription.latency_ms,
+                # Wall-clock from end-of-speech to answer -- the number the user
+                # actually experiences, as opposed to inference time alone.
+                "total_latency_ms": int((time.perf_counter() - queued_at) * 1000),
+                "queued": queue.qsize(),
             }
         )
+
+    async def worker() -> None:
+        """Drain the utterance queue, one inference at a time, in order."""
+        while True:
+            item = await queue.get()
+            if item is None:  # shutdown sentinel
+                queue.task_done()
+                return
+            audio, duration_ms, partial, queued_at = item
+            try:
+                if not partial:
+                    await send(
+                        {
+                            "type": "processing",
+                            "duration_ms": duration_ms,
+                            "queued": queue.qsize(),
+                        }
+                    )
+                await handle_utterance(audio, duration_ms, partial, queued_at)
+            except Exception:  # pragma: no cover - worker must never die
+                log.exception("Utterance worker failed")
+            finally:
+                queue.task_done()
+
+    worker_task = asyncio.create_task(worker(), name="asr-worker")
+
+    def enqueue(audio: np.ndarray, duration_ms: int, partial: bool) -> None:
+        queue.put_nowait((audio, duration_ms, partial, time.perf_counter()))
 
     try:
         while True:
@@ -210,14 +272,13 @@ async def listen(websocket: WebSocket, session_id: Optional[int] = Query(None)) 
             if (payload := message.get("bytes")) is not None:
                 if not state.listening:
                     continue
-                samples = pcm16_to_float32(payload)
-                state.last_audio = samples
-                for event in state.vad.push(samples):
+                # Everything in here is cheap.  Inference happens in the worker.
+                for event in state.vad.push(pcm16_to_float32(payload)):
                     if event.kind == "level":
                         now = time.monotonic()
                         if now - state.last_level_sent >= LEVEL_INTERVAL_S:
                             state.last_level_sent = now
-                            await websocket.send_json(
+                            await send(
                                 {
                                     "type": "level",
                                     "db": round(float(event.level_db), 1),
@@ -228,27 +289,42 @@ async def listen(websocket: WebSocket, session_id: Optional[int] = Query(None)) 
                                 }
                             )
                     elif event.kind == "speech_start":
-                        await websocket.send_json({"type": "speech_start"})
+                        await send({"type": "speech_start"})
                     elif event.kind == "partial" and event.audio is not None:
-                        await handle_utterance(event.audio, event.duration_ms, True)
+                        enqueue(event.audio, event.duration_ms, True)
                     elif event.kind == "utterance" and event.audio is not None:
-                        await handle_utterance(event.audio, event.duration_ms, False)
+                        enqueue(event.audio, event.duration_ms, False)
+                        depth = queue.qsize()
+                        if depth >= QUEUE_WARN_DEPTH:
+                            await send({"type": "backlog", "queued": depth})
 
             elif (text := message.get("text")) is not None:
-                await _handle_control(websocket, state, text, handle_utterance)
+                await _handle_control(websocket, state, text, enqueue, send, queue)
 
     except WebSocketDisconnect:
         pass
     except Exception:  # pragma: no cover - transport-level
         log.exception("WebSocket error")
     finally:
+        queue.put_nowait(None)
+        try:
+            await asyncio.wait_for(worker_task, timeout=5.0)
+        except (asyncio.TimeoutError, asyncio.CancelledError):  # pragma: no cover
+            worker_task.cancel()
         try:
             await websocket.close()
         except RuntimeError:
             pass
 
 
-async def _handle_control(websocket: WebSocket, state: ListenSession, text: str, handle_utterance) -> None:
+async def _handle_control(
+    websocket: WebSocket,
+    state: ListenSession,
+    text: str,
+    enqueue,
+    send,
+    queue: asyncio.Queue,
+) -> None:
     try:
         command = json.loads(text)
     except json.JSONDecodeError:
@@ -259,19 +335,19 @@ async def _handle_control(websocket: WebSocket, state: ListenSession, text: str,
     if action == "start":
         state.listening = True
         state.vad.reset()
-        await websocket.send_json({"type": "listening", "listening": True})
+        await send({"type": "listening", "listening": True})
 
     elif action in ("pause", "stop"):
         state.listening = False
         event = state.vad.flush()
         if event is not None and event.audio is not None:
-            await handle_utterance(event.audio, event.duration_ms, False)
-        await websocket.send_json({"type": "listening", "listening": False})
+            enqueue(event.audio, event.duration_ms, False)
+        await send({"type": "listening", "listening": False})
 
     elif action == "flush":
         event = state.vad.flush()
         if event is not None and event.audio is not None:
-            await handle_utterance(event.audio, event.duration_ms, False)
+            enqueue(event.audio, event.duration_ms, False)
 
     elif action == "configure":
         state.vad.configure(
@@ -282,7 +358,7 @@ async def _handle_control(websocket: WebSocket, state: ListenSession, text: str,
             max_utterance_ms=command.get("max_utterance_ms"),
             partial_results=command.get("partial_results"),
         )
-        await websocket.send_json({"type": "configured"})
+        await send({"type": "configured"})
 
     elif action == "session":
         state.session_id = command.get("session_id")
@@ -292,9 +368,7 @@ async def _handle_control(websocket: WebSocket, state: ListenSession, text: str,
             else None
         )
         state.prompt = state._build_prompt()
-        await websocket.send_json(
-            {"type": "session", "session_id": state.session_id}
-        )
+        await send({"type": "session", "session_id": state.session_id})
 
 
 def _empty_result(duration_ms: int) -> RecognitionResult:

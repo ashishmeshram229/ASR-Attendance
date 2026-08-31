@@ -22,13 +22,50 @@ def test_csv_import(ctx: AppContext) -> None:
     assert "DA26M003" in rolls  # lowercase input was upper-cased
 
 
-def test_invalid_length_is_reported_with_a_line_number(ctx: AppContext) -> None:
-    data = b"roll_number,name\nDA26M001,Ok\nSHORT,Bad\nDA26M0022,TooLong\n"
+def test_implausible_lengths_are_reported_with_a_line_number(ctx: AppContext) -> None:
+    """Only *implausible* lengths are refused -- not merely unusual ones."""
+    data = (
+        b"roll_number,name\n"
+        b"DA26M001,Ok\n"
+        b"AB,TooShort\n"
+        b"AB12345678901234567,WayTooLong\n"
+    )
     result = ctx.roster_service.import_bytes(data, "r.csv", "Class B")
     assert result.imported == 1
     assert len(result.errors) == 2
     assert result.errors[0].line == 3
-    assert "exactly 8" in result.errors[0].reason
+    assert "4-16 characters" in result.errors[0].reason
+
+
+def test_mixed_length_roster_keeps_every_student(ctx: AppContext) -> None:
+    """The real sheet has 243 eight-character rolls and one seven-character.
+
+    Rejecting the minority format would silently lose a student, which is the
+    exact failure this application exists to prevent.
+    """
+    rows = [b"roll_number,name"]
+    rows += [f"DA26M{i:03d},Student {i}".encode() for i in range(1, 21)]
+    rows.append(b"IC45387,K S SURAKSHA JAIN")
+    result = ctx.roster_service.import_bytes(b"\n".join(rows), "r.csv", "Mixed")
+
+    assert result.imported == 21
+    assert not result.errors
+    assert ctx.roster_service.lengths(result.roster_group_id) == {7, 8}
+
+
+def test_profile_learns_a_pattern_per_length(ctx: AppContext) -> None:
+    rows = [b"roll_number,name"]
+    rows += [f"DA26M{i:03d},S{i}".encode() for i in range(1, 21)]
+    rows += [f"IC4538{i},S{i}".encode() for i in range(1, 6)]
+    result = ctx.roster_service.import_bytes(b"\n".join(rows), "r.csv", "Shapes")
+
+    profile = ctx.roster_service.profile(result.roster_group_id)
+    assert profile.lengths == {7, 8}
+    assert profile.by_length[8].pattern == "LLDDLDDD"
+    assert profile.by_length[7].pattern == "LLDDDDD"
+    assert profile.dominant_length == 8
+    assert profile.accepts_length(7)
+    assert not profile.accepts_length(9)
 
 
 def test_duplicates_within_the_file_are_reported(ctx: AppContext) -> None:
@@ -115,12 +152,15 @@ def test_xlsx_trailing_blank_rows_are_ignored(ctx: AppContext) -> None:
     assert not result.errors
 
 
-def test_manual_add_validates_length(ctx: AppContext) -> None:
+def test_manual_add_validates_bounds_not_a_fixed_length(ctx: AppContext) -> None:
     group_id = ctx.roster_repo.create_group("Class J")
-    ok, error = ctx.roster_service.add_student(group_id, "TOOSHORT1234", "X")
+    ok, error = ctx.roster_service.add_student(group_id, "AB", "TooShort")
     assert not ok
-    ok, _ = ctx.roster_service.add_student(group_id, "da26m001", "Fine")
-    assert ok
+    assert "4-16" in error
+
+    # Both a 7- and an 8-character roll number are perfectly valid.
+    assert ctx.roster_service.add_student(group_id, "da26m001", "Eight")[0]
+    assert ctx.roster_service.add_student(group_id, "ic45387", "Seven")[0]
 
 
 def test_manual_add_rejects_duplicates(ctx: AppContext) -> None:

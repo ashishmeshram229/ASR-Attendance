@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Set
 
 from app.matching.confusion import ConfusionModel, DEFAULT_MODEL
 from app.matching.distance import similarity
@@ -179,7 +179,7 @@ def match(
     model: ConfusionModel = DEFAULT_MODEL,
     asr_confidence: float = 1.0,
     top_k: int = 5,
-    roll_length: int = 8,
+    roll_lengths: Optional[Iterable[int]] = None,
 ) -> MatchResult:
     """Score every roster entry against ``lattice`` and rank the candidates.
 
@@ -188,7 +188,13 @@ def match(
     """
     normalized = lattice.best_path
     entries = [_coerce_entry(e) for e in roster]
-    length_ok = len(lattice) == roll_length
+    # A roster may legitimately mix formats, so "the right length" is a set.
+    # Falling back to the lengths present in the roster means a caller that
+    # passes nothing still gets sensible behaviour.
+    valid_lengths: Set[int] = {int(n) for n in (roll_lengths or [])}
+    if not valid_lengths:
+        valid_lengths = {len(roll) for roll, _ in entries if roll}
+    length_ok = len(lattice) in valid_lengths if valid_lengths else True
 
     result = MatchResult(
         normalized=normalized,
@@ -209,7 +215,10 @@ def match(
     scored: List[Candidate] = []
     logliks: List[float] = []
     for roll, name in entries:
-        if length_ok and len(roll) == roll_length:
+        # Positional scoring whenever *this* entry is the same length as the
+        # lattice -- decided per candidate, not globally, so a mixed-length
+        # roster scores its 7- and 8-character entries each the right way.
+        if len(roll) == len(lattice):
             loglik, mismatches = _positional_loglik(lattice, roll, model)
             span = len(lattice.positions)
         else:

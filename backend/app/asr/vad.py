@@ -53,8 +53,9 @@ class VadConfig:
     threshold_db: float = 9.0
     #: User-facing sensitivity multiplier; >1 makes the detector more eager.
     sensitivity: float = 1.0
-    #: Trailing silence that ends an utterance.
-    silence_timeout_ms: int = 700
+    #: Trailing silence that ends an utterance.  See the note on
+    #: ``Settings.silence_timeout_ms`` for why this is 400 rather than 700.
+    silence_timeout_ms: int = 400
     #: Speech shorter than this is discarded as a cough or a door.
     min_utterance_ms: int = 350
     #: Hard ceiling so a stuck stream cannot buffer without limit.

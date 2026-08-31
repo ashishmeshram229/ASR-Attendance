@@ -108,6 +108,63 @@ def test_partial_results_can_be_enabled(client, ctx: AppContext, session: int) -
     assert final["result"]["candidate"]["roll_number"] == "DA26M001"
 
 
+def test_transcription_does_not_block_the_receive_loop(
+    client, ctx: AppContext, session: int
+) -> None:
+    """Reading a register back-to-back must not stall audio intake.
+
+    The regression this guards: transcribing inline inside the receive loop
+    stops the server reading frames for the whole inference, so the level meter
+    freezes and audio backs up exactly when the user is going fastest.  With a
+    slow engine and three utterances sent without pause, all three must still be
+    recognised and marked, and a ``processing`` event must arrive before the
+    first answer.
+    """
+    ctx.engines.set_engine(
+        MockEngine(
+            script=["DA26M001", "DA26M002", "DA26M003"],
+            latency_ms=120,  # slow enough that inline handling would stall
+        )
+    )
+
+    with client.websocket_connect(f"/ws/listen?session_id={session}") as ws:
+        _drain(ws, "ready")
+        for _ in range(3):
+            ws.send_bytes(_silence(300))
+            ws.send_bytes(_tone(700))
+            ws.send_bytes(_silence(900))
+
+        assert _drain(ws, "processing")["type"] == "processing"
+
+        marked = []
+        for _ in range(3):
+            event = _drain(ws, "recognition")
+            candidate = event["result"].get("candidate")
+            if candidate:
+                marked.append(candidate["roll_number"])
+
+    assert marked == ["DA26M001", "DA26M002", "DA26M003"]
+    assert ctx.attendance_repo.present_set(session) == {
+        "DA26M001", "DA26M002", "DA26M003"
+    }
+
+
+def test_recognition_reports_end_to_end_latency_and_queue_depth(
+    client, ctx: AppContext, session: int
+) -> None:
+    ctx.engines.set_engine(MockEngine(script=["DA26M001"], latency_ms=1))
+    with client.websocket_connect(f"/ws/listen?session_id={session}") as ws:
+        _drain(ws, "ready")
+        ws.send_bytes(_silence(400))
+        ws.send_bytes(_tone(900))
+        ws.send_bytes(_silence(900))
+        event = _drain(ws, "recognition")
+
+    # The number the user actually feels: end of speech to answer on screen.
+    assert event["total_latency_ms"] >= 0
+    assert event["queued"] == 0
+
+
 def test_level_events_drive_the_meter(client, ctx: AppContext, session: int) -> None:
     ctx.engines.set_engine(MockEngine(script=[""]))
     with client.websocket_connect(f"/ws/listen?session_id={session}") as ws:

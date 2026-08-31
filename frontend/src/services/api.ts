@@ -77,6 +77,8 @@ export const api = {
   students: (groupId: number) => request<Student[]>(`/roster/${groupId}/students`),
   rosterProfile: (groupId: number) =>
     request<RosterProfileInfo>(`/roster/${groupId}/profile`),
+  rosterLengths: async (groupId: number): Promise<number[]> =>
+    (await request<RosterProfileInfo>(`/roster/${groupId}/profile`)).lengths,
   addStudent: (groupId: number, roll_number: string, name: string) =>
     request<Student>(`/roster/${groupId}/students`, {
       method: 'POST',

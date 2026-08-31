@@ -48,7 +48,8 @@ def health() -> dict:
         "offline": True,
         "asr": ctx.engines.status(),
         "database": str(ctx.settings.db_path),
-        "roll_length": ctx.settings.roll_length,
+        "roll_min_length": ctx.settings.roll_min_length,
+        "roll_max_length": ctx.settings.roll_max_length,
     }
 
 
@@ -106,7 +107,8 @@ def _settings_payload() -> dict:
         "personalization_enabled": s.personalization_enabled,
         "asr_model_size": s.asr_model_size,
         "asr_engine": s.asr_engine,
-        "roll_length": s.roll_length,
+        "roll_min_length": s.roll_min_length,
+        "roll_max_length": s.roll_max_length,
     }
 
 

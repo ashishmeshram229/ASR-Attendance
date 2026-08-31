@@ -123,7 +123,8 @@ export function RosterPage() {
             </select>
             {profile && (
               <span className="ml-auto font-mono text-xs text-slate-500">
-                pattern {profile.pattern} · {profile.size} students
+                {profile.size} students · {profile.lengths.join(' & ')} chars ·{' '}
+                {profile.pattern}
               </span>
             )}
           </div>
@@ -220,29 +221,43 @@ function ProfileTable({ profile }: { profile: RosterProfileInfo }) {
         Positional structure learned from this roster
       </summary>
       <p className="mt-2 text-xs text-slate-500">
-        Used to resolve letter/digit ambiguity before the roster search runs —
-        a position that only ever holds digits turns a spoken “oh” into 0.
+        Learned per length, so a roster mixing 7- and 8-character roll numbers
+        judges each against its own shape. Used to resolve letter/digit
+        ambiguity before the roster search runs — a position that only ever
+        holds digits turns a spoken “oh” into 0.
       </p>
-      <table className="mt-2 w-full text-left font-mono text-xs">
-        <thead className="text-slate-500">
-          <tr>
-            <th className="py-1 font-normal">pos</th>
-            <th className="py-1 font-normal">class</th>
-            <th className="py-1 font-normal">alphabet</th>
-          </tr>
-        </thead>
-        <tbody>
-          {profile.positions.map((position) => (
-            <tr key={position.index}>
-              <td className="py-0.5 pr-3 text-slate-400">{position.index}</td>
-              <td className="py-0.5 pr-3 text-sky-300">
-                {position.class === 'D' ? 'digit' : position.class === 'L' ? 'letter' : 'mixed'}
-              </td>
-              <td className="py-0.5 text-slate-300">{position.alphabet}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {profile.groups.map((group) => (
+        <div key={group.length} className="mt-3">
+          <p className="font-mono text-xs text-slate-400">
+            {group.length}-character · {group.size} student
+            {group.size === 1 ? '' : 's'} · {group.pattern}
+          </p>
+          <table className="mt-1 w-full text-left font-mono text-xs">
+            <thead className="text-slate-500">
+              <tr>
+                <th className="py-1 font-normal">pos</th>
+                <th className="py-1 font-normal">class</th>
+                <th className="py-1 font-normal">alphabet</th>
+              </tr>
+            </thead>
+            <tbody>
+              {group.positions.map((position) => (
+                <tr key={position.index}>
+                  <td className="py-0.5 pr-3 text-slate-400">{position.index}</td>
+                  <td className="py-0.5 pr-3 text-sky-300">
+                    {position.class === 'D'
+                      ? 'digit'
+                      : position.class === 'L'
+                        ? 'letter'
+                        : 'mixed'}
+                  </td>
+                  <td className="py-0.5 text-slate-300">{position.alphabet}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
     </details>
   )
 }

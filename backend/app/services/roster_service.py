@@ -25,7 +25,7 @@ from app.core.models import (
 )
 from app.database.repo import RosterRepo
 from app.matching.normalize import normalize_manual
-from app.matching.profile import RosterProfile, infer_pattern
+from app.matching.profile import RosterProfile, infer_lengths, infer_pattern
 
 _XL_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
@@ -145,7 +145,8 @@ class RosterService:
 
         out: List[Tuple[str, str]] = []
         seen: Dict[str, int] = {}
-        expected = self.settings.roll_length
+        low = self.settings.roll_min_length
+        high = self.settings.roll_max_length
 
         for offset, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
             if not row or roll_col >= len(row):
@@ -157,13 +158,17 @@ class RosterService:
             roll = normalize_manual(raw)
             name = self._compose_name(row, name_col, first_col, last_col, roll)
 
-            if len(roll) != expected:
+            # Length is *not* validated against a fixed number: a roster may
+            # legitimately mix 7- and 8-character roll numbers, and rejecting
+            # the minority format would quietly lose real students.  Only
+            # implausible lengths are refused.
+            if not low <= len(roll) <= high:
                 errors.append(
                     RosterImportError(
                         line=offset,
                         value=raw,
                         reason=(
-                            f"Roll number must be exactly {expected} characters "
+                            f"Roll number must be {low}-{high} characters "
                             f"(got {len(roll)})"
                         ),
                     )
@@ -211,13 +216,15 @@ class RosterService:
 
         # No recognisable header: fall back to "the first column that looks
         # like roll numbers", which handles headerless exports.
-        expected = self.settings.roll_length
         width = max((len(r) for r in rows[:20]), default=0)
         for col in range(width):
             hits = sum(
                 1
                 for row in rows[:20]
-                if col < len(row) and len(normalize_manual(str(row[col]))) == expected
+                if col < len(row)
+                and self.settings.roll_min_length
+                <= len(normalize_manual(str(row[col])))
+                <= self.settings.roll_max_length
             )
             if hits >= 3:
                 name_col = 1 if col == 0 and width > 1 else 0
@@ -304,9 +311,11 @@ class RosterService:
         return [s.roll_number for s in self.repo.list_students(group_id)]
 
     def profile(self, group_id: int) -> RosterProfile:
-        return RosterProfile.from_roster(
-            self.rolls(group_id), expected_length=self.settings.roll_length
-        )
+        return RosterProfile.from_roster(self.rolls(group_id))
+
+    def lengths(self, group_id: int) -> set:
+        """The roll-number lengths this roster actually uses."""
+        return infer_lengths(self.rolls(group_id))
 
     def groups(self) -> List[RosterGroup]:
         return self.repo.list_groups()
@@ -316,8 +325,9 @@ class RosterService:
 
     def add_student(self, group_id: int, roll: str, name: str) -> Tuple[bool, str]:
         clean = normalize_manual(roll)
-        if len(clean) != self.settings.roll_length:
-            return False, f"Roll number must be exactly {self.settings.roll_length} characters"
+        low, high = self.settings.roll_min_length, self.settings.roll_max_length
+        if not low <= len(clean) <= high:
+            return False, f"Roll number must be {low}-{high} characters"
         inserted, duplicates = self.repo.add_students(group_id, [(clean, name)])
         if duplicates:
             return False, f"{clean} is already on this roster"

@@ -134,8 +134,41 @@ def test_threshold_validation_rejects_impossible_policy() -> None:
 # ------------------------------------------------------ positional profile --
 def test_profile_learns_the_roster_shape() -> None:
     assert PROFILE.pattern == "LLDDLDDD"
-    assert PROFILE.position_class[5] == "D"
-    assert PROFILE.position_class[0] == "L"
+    group = PROFILE.by_length[8]
+    assert group.position_class[5] == "D"
+    assert group.position_class[0] == "L"
+    assert PROFILE.lengths == {8}
+
+
+def test_mixed_length_roster_matches_both_formats() -> None:
+    """A 7-character roll must not be crowded out by 8-character neighbours."""
+    roster = ROSTER + ["IC45387", "IC45388", "IC45389"]
+    profile = RosterProfile.from_roster(roster)
+    lengths = profile.lengths
+    assert lengths == {7, 8}
+
+    for text, expected in [
+        ("IC45387", "IC45387"),
+        ("eye see four five three eight seven", "IC45387"),
+        ("DA26M004", "DA26M004"),
+    ]:
+        lattice = profile.constrain(normalize(text, roll_lengths=lengths))
+        result = match(lattice, roster, roll_lengths=lengths)
+        decision = decide(result, thresholds=THRESHOLDS, roll_lengths=lengths)
+        assert decision.candidate is not None, text
+        assert decision.candidate.roll_number == expected, text
+        assert decision.marks_attendance, f"{text} -> {decision.decision}"
+
+
+def test_length_the_roster_never_uses_is_invalid_format() -> None:
+    roster = ROSTER + ["IC45387"]
+    lengths = {7, 8}
+    lattice = normalize("DA26M0041", roll_lengths=lengths)
+    result = match(lattice, roster, roll_lengths=lengths)
+    decision = decide(result, thresholds=THRESHOLDS, roll_lengths=lengths)
+    assert decision.decision == Decision.INVALID_FORMAT
+    assert "7 or 8" in decision.reason
+    assert not decision.marks_attendance
 
 
 def test_profile_resolves_oh_to_zero_at_a_digit_position() -> None:
@@ -153,6 +186,18 @@ def test_profile_is_permissive_on_a_tiny_roster() -> None:
     tiny = RosterProfile.from_roster(["AA11A111", "AA11A112", "AA11A113"])
     lattice = tiny.constrain(normalize("AA11A999"))
     assert lattice.best_path == "AA11A999"
+
+
+def test_normalisation_prefers_a_length_the_roster_uses() -> None:
+    """The 'ee' length ambiguity resolves differently for different rosters."""
+    # An 8-character roster wants EE25S083 (two letters from "ee").
+    assert normalize("ee two five S zero eight three", roll_lengths={8}).best_path == (
+        "EE25S083"
+    )
+    # A 7-character roster wants E25S083 (one letter).
+    assert normalize("ee two five S zero eight three", roll_lengths={7}).best_path == (
+        "E25S083"
+    )
 
 
 # ----------------------------------------------------- confusion learning --

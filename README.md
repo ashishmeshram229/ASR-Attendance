@@ -3,8 +3,9 @@
 Take attendance by reading roll numbers aloud. Everything runs on your Mac —
 no account, no cloud, no audio leaves the machine.
 
-Built for 8-character alphanumeric roll numbers (`DA26M304`, `EE25S083`) and
-optimised for a MacBook Air M4.
+Built for alphanumeric roll numbers of **any length** (`DA26M304`, `IC45387`) —
+the format is learned from your roster, not configured — and optimised for a
+MacBook Air M4.
 
 ```
 ┌──────────────────────────────────────────────┐
@@ -59,6 +60,11 @@ in front of a class.
    "First name" while filling it with the roll number; a name part that *is*
    the roll number is dropped rather than joined, so you get `Chinmay Borker`
    and not `AE23B036 Chinmay Borker`.
+
+   **Mixed roll-number lengths are fine.** Nothing is pinned to 8 characters:
+   the app learns which lengths your roster uses and which character shape each
+   one has. A cohort with 243 eight-character rolls and one seven-character roll
+   imports all 244, and both formats are recognised and typeable.
 2. **Sessions → Start.** Name it and go.
 3. **Press Space, then read roll numbers aloud.**
 
@@ -73,6 +79,19 @@ Say them however is natural:
 | "dee ay two six em zero one six" | `DA26M016` |
 
 Confident matches are marked instantly. Uncertain ones wait for you.
+
+### Reading continuously
+
+The app is built for reading a register straight through without pausing.
+Speech intake and recognition run independently, so you can start the next roll
+number while the previous one is still being recognised — audio is never dropped
+and the panel shows **Recognising** immediately rather than sitting on the last
+answer. If you get ahead of the machine, the queue depth is shown so the backlog
+is visible instead of feeling like a freeze.
+
+Everything you mark appears in **Just marked** down the right-hand side, newest
+first, with the time and how it was marked. Undone entries stay visible but
+crossed out, and each row has its own undo.
 
 ### Keyboard
 
@@ -156,10 +175,13 @@ rate injected independently of the system's own confusion priors:
 | Metric | Result |
 |---|---|
 | Exact roll accuracy | **100.0 %** |
-| Character accuracy | 98.4 % |
-| Auto-accept rate | 99.8 % |
+| Character accuracy | 98.7 % |
+| Auto-accept rate | 99.1 % |
 | **False-accept rate** | **0.00 %** |
 | Noise correctly rejected | 60 / 60 (100 %) |
+
+Run against the real 244-student roster (mixed 7- and 8-character entries,
+43 prefix families) the numbers are the same.
 
 The positional prior does not change accuracy (the roster search would have got
 there anyway) — it raises the auto-accept rate from 95.5 % to 99.8 %, i.e. it
@@ -174,19 +196,48 @@ rejected, export verified.
 The same test on `tiny.en` got **0 / 4** — it truncated `DA26M001` to `DA26M`.
 That is why `small` is the default rather than something faster.
 
-### Latency
+### Latency — what was tried, and what actually helped
 
-| Where | Model | Per utterance |
+Per roll number the delay is: **endpointing wait + inference + matching**.
+
+| Component | Cost | Reducible? |
 |---|---|---|
-| This project's CI container (x86 CPU, int8) | `small.en` | ~3.7 s |
-| This project's CI container (x86 CPU, int8) | `tiny.en` | ~0.8 s |
-| Matching + decision only (no ASR) | — | **~12 ms** |
+| Endpointing wait | was 920 ms, now **620 ms** | Yes — cut, see below |
+| Whisper inference (`small.en`, x86 CPU) | ~3.5 s | Not without losing accuracy |
+| Matching + decision | ~12 ms | Already negligible |
+
+**What was cut.** The silence timeout went from 700 ms to 400 ms, removing
+300 ms of dead time from every single roll number. The 220 ms hangover still
+absorbs the pauses *inside* a spelled identifier, so "D A … two six … M" is
+still one utterance — verified.
+
+**What did not help, despite looking promising.** Measured, then rejected:
+
+- *Greedy decoding and dropping timestamps* — saves nothing measurable at
+  12 samples and costs accuracy (100 % → 92 %). Beam search stays.
+- *A smaller model* — `base.en` and `tiny.en` are 3-5× faster but drop
+  characters entirely, and the roster prior cannot rescue a transcript that
+  lost half its content: exact accuracy fell to 42 % and 58 %. `distil-small.en`
+  was both slower and worse. **`small` is the floor for this task.**
+- *Trimming audio to the speech* — Whisper pads every input to a 30-second
+  window, so a 1-second clip and a 2-second clip cost the same encoder pass.
+
+**What was fixed instead.** Transcription used to run inline in the WebSocket
+receive loop, so the server stopped reading audio for the whole inference — the
+level meter froze and audio backed up exactly when reading fastest. Recognition
+now runs on a worker behind a queue: intake never stops, utterances are
+processed in order, and the queue depth is reported to the UI. Verified with
+eight roll numbers pushed back-to-back in 28 ms — all eight recognised, in
+order, nothing lost.
+
+That does not make inference faster. If you read faster than the model can
+transcribe, a backlog builds and the app tells you so rather than appearing
+frozen. The real fix for that is the M4's GPU:
 
 Those CPU figures are a **floor, not a prediction for your machine**. An M4
 running `mlx-whisper` on the GPU is substantially faster, and the numbers have
 not been measured there — run `./run.sh --benchmark` on your Mac to get real
-ones. If `small` feels slow, `base` is a reasonable trade; check accuracy with
-`./run.sh --eval` before trusting it.
+ones.
 
 ---
 
@@ -330,8 +381,9 @@ See `docs/DEVELOPMENT.md`.
 - **Personalisation is unproven on real data.** The machinery and the honest
   evaluation are both there; whether it helps *you* is a question the
   Calibration page answers after you have recorded some samples.
-- **One roll-number format at a time.** `VA_ROLL_LENGTH` is global, so a roster
-  mixing 8- and 9-character roll numbers needs two roster groups.
+- **Latency is dominated by Whisper's fixed encoder pass** and cannot be
+  reduced further without losing accuracy — see the latency section. Reading
+  faster than the model transcribes builds a visible backlog.
 - **English only** by default (`VA_ASR_LANGUAGE`).
 - **The endpointer is energy-based.** It is well suited to a close microphone;
   a lectern mic across a loud room would want a neural VAD.

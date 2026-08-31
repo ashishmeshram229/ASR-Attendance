@@ -80,11 +80,42 @@ export function RecognitionPanel() {
   const pending = useStore((s) => s.pending)
   const partial = useStore((s) => s.partial)
   const listening = useStore((s) => s.listening)
+  const processing = useStore((s) => s.processing)
+  const queued = useStore((s) => s.queued)
+  const lastLatencyMs = useStore((s) => s.lastLatencyMs)
   const confirmPending = useStore((s) => s.confirmPending)
   const rejectPending = useStore((s) => s.rejectPending)
   const correctPending = useStore((s) => s.correctPending)
 
   const result = pending ?? current
+
+  // Shown the instant speech ends, before the model has answered. Without this
+  // the panel sits on the *previous* roll number while the user is already
+  // saying the next one, which reads as the app having missed them.
+  if (processing) {
+    return (
+      <section
+        className="card flex min-h-[220px] flex-col items-center justify-center
+                   border-2 border-sky-600 bg-sky-950/30 p-8 text-center"
+        aria-live="polite"
+      >
+        <p className="text-xs uppercase tracking-[0.3em] text-sky-400">Recognising</p>
+        <div className="mt-4 flex gap-2" aria-hidden>
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className="h-3 w-3 animate-pulse rounded-full bg-sky-400"
+              style={{ animationDelay: `${i * 160}ms` }}
+            />
+          ))}
+        </div>
+        <p className="mt-4 text-sm text-slate-400">Keep going — say the next one.</p>
+        {queued > 0 && (
+          <p className="mt-1 text-xs text-amber-400">{queued} more waiting</p>
+        )}
+      </section>
+    )
+  }
 
   if (!result) {
     return (
@@ -166,7 +197,8 @@ export function RecognitionPanel() {
       {result.transcript && (
         <p className="mt-4 truncate text-center text-xs text-slate-500">
           heard: “{result.transcript}”
-          {result.latency_ms != null && ` · ${result.latency_ms} ms`}
+          {lastLatencyMs != null && ` · ${(lastLatencyMs / 1000).toFixed(1)}s`}
+          {queued > 0 && <span className="ml-2 text-amber-400">{queued} queued</span>}
         </p>
       )}
     </section>

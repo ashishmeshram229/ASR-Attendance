@@ -22,9 +22,18 @@ import type {
 
 export type ConnectionState = 'idle' | 'connecting' | 'open' | 'closed' | 'error'
 
-interface HistoryEntry {
-  result: RecognitionResult
+/** One line in the visible history strip. */
+export interface HistoryEntry {
+  id: string
+  rollNumber: string
+  name: string | null
   at: number
+  confidence: number
+  source: 'voice' | 'manual' | 'confirmed' | 'corrected'
+  transcript: string
+  /** Set once the entry has been undone, so the row can grey out in place. */
+  undone?: boolean
+  latencyMs?: number | null
 }
 
 interface State {
@@ -39,6 +48,8 @@ interface State {
   rows: RosterRow[]
   present: number
   total: number
+  /** Roll-number lengths this roster uses, learned from it rather than set. */
+  rollLengths: number[]
 
   // -- live recognition
   listening: boolean
@@ -48,7 +59,16 @@ interface State {
   /** Set when the user must confirm, reject or correct before anything is marked. */
   pending: RecognitionResult | null
   highlighted: string | null
+  /** Recently marked students, newest first — the visible register tape. */
   history: HistoryEntry[]
+  /** Every recognition, marked or not, for the debug panel. */
+  recognitions: RecognitionResult[]
+  /** True between end-of-speech and the answer arriving. */
+  processing: boolean
+  /** Utterances waiting behind the one being transcribed. */
+  queued: number
+  /** End-of-speech to answer for the last utterance, in ms. */
+  lastLatencyMs: number | null
   levelDb: number
   noiseFloorDb: number
   speaking: boolean
@@ -89,6 +109,8 @@ interface State {
   setDebugOpen: (open: boolean) => void
   clearError: () => void
   setNotice: (text: string | null) => void
+  loadHistory: () => Promise<void>
+  undoEntry: (rollNumber: string) => Promise<void>
 }
 
 let socket: WebSocket | null = null
@@ -105,6 +127,7 @@ export const useStore = create<State>((set, get) => ({
   rows: [],
   present: 0,
   total: 0,
+  rollLengths: [],
 
   listening: false,
   connection: 'idle',
@@ -113,6 +136,10 @@ export const useStore = create<State>((set, get) => ({
   pending: null,
   highlighted: null,
   history: [],
+  recognitions: [],
+  processing: false,
+  queued: 0,
+  lastLatencyMs: null,
   levelDb: -120,
   noiseFloorDb: -60,
   speaking: false,
@@ -154,7 +181,9 @@ export const useStore = create<State>((set, get) => ({
     set({ busy: true })
     try {
       const summary = await api.session(id)
+      const profile = await api.rosterProfile(summary.session.roster_group_id)
       set({
+        rollLengths: profile.lengths,
         session: summary.session,
         rows: summary.rows,
         present: summary.present,
@@ -162,8 +191,11 @@ export const useStore = create<State>((set, get) => ({
         current: null,
         pending: null,
         highlighted: null,
+        history: [],
+        recognitions: [],
       })
       socket?.send(JSON.stringify({ action: 'session', session_id: id }))
+      await get().loadHistory()
     } finally {
       set({ busy: false })
     }
@@ -186,6 +218,8 @@ export const useStore = create<State>((set, get) => ({
       session: summary.session,
     })
   },
+
+  
 
   // ----------------------------------------------------------- listening --
   async startListening() {
@@ -236,6 +270,65 @@ export const useStore = create<State>((set, get) => ({
     set({ listening: true, devices: await AudioCapture.devices() })
   },
 
+  /** Rebuild the history strip from the event log, which is the real record. */
+  async loadHistory() {
+    const { session } = get()
+    if (!session) return
+    const events = await api.events(session.id, 100)
+
+    // The log is append-only: an "unmark" cancels the most recent live "mark"
+    // for that roll number. Fold oldest-first so the projection is correct.
+    const undone = new Set<number>()
+    const ordered = [...events].sort((a, b) => a.id - b.id)
+    for (const event of ordered) {
+      if (event.action !== 'unmark') continue
+      for (let i = ordered.length - 1; i >= 0; i--) {
+        const candidate = ordered[i]
+        if (
+          candidate.action === 'mark' &&
+          candidate.roll_number === event.roll_number &&
+          candidate.id < event.id &&
+          !undone.has(candidate.id)
+        ) {
+          undone.add(candidate.id)
+          break
+        }
+      }
+    }
+
+    const names = new Map(get().rows.map((r) => [r.roll_number, r.name]))
+    const history: HistoryEntry[] = ordered
+      .filter((e) => e.action === 'mark')
+      .reverse()
+      .map((e) => ({
+        id: `e${e.id}`,
+        rollNumber: e.roll_number,
+        name: names.get(e.roll_number) ?? null,
+        at: Date.parse(`${e.created_at}Z`) || Date.now(),
+        confidence: e.confidence ?? 1,
+        source: e.was_corrected
+          ? 'corrected'
+          : e.source === 'manual'
+            ? 'manual'
+            : e.user_confirmed
+              ? 'confirmed'
+              : 'voice',
+        transcript: e.raw_transcript ?? '',
+        undone: undone.has(e.id),
+        latencyMs: e.latency_ms,
+      }))
+    set({ history })
+  },
+
+  async undoEntry(rollNumber) {
+    const { session } = get()
+    if (!session) return
+    await api.unmark(session.id, rollNumber)
+    set({ notice: `Unmarked ${rollNumber}` })
+    await get().refreshRows()
+    await get().loadHistory()
+  },
+
   async stopListening() {
     if (socket?.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({ action: 'stop' }))
@@ -244,7 +337,15 @@ export const useStore = create<State>((set, get) => ({
     capture = null
     socket?.close()
     socket = null
-    set({ listening: false, connection: 'closed', partial: '', peak: 0, levelDb: -120 })
+    set({
+      listening: false,
+      connection: 'closed',
+      partial: '',
+      peak: 0,
+      levelDb: -120,
+      processing: false,
+      queued: 0,
+    })
   },
 
   async toggleListening() {
@@ -264,7 +365,15 @@ export const useStore = create<State>((set, get) => ({
       confidence: pending.confidence,
     })
     highlight(pending.candidate.roll_number, set)
-    set({ pending: null, notice: `Marked ${pending.candidate.roll_number}` })
+    set({
+      pending: null,
+      notice: `Marked ${pending.candidate.roll_number}`,
+      history: [
+        entry(pending.candidate.roll_number, pending.candidate.name, 'confirmed',
+              pending.confidence, pending.transcript),
+        ...get().history,
+      ].slice(0, 100),
+    })
     await get().refreshRows()
   },
 
@@ -286,7 +395,15 @@ export const useStore = create<State>((set, get) => ({
         corrected_from: pending?.candidate?.roll_number ?? null,
       })
       highlight(clean, set)
-      set({ pending: null, notice: `Corrected to ${clean}` })
+      set({
+        pending: null,
+        notice: `Corrected to ${clean}`,
+        history: [
+          entry(clean, null, 'corrected', pending?.confidence ?? 1,
+                pending?.transcript ?? ''),
+          ...get().history,
+        ].slice(0, 100),
+      })
       await get().refreshRows()
     } catch (error) {
       set({ error: (error as Error).message })
@@ -305,6 +422,9 @@ export const useStore = create<State>((set, get) => ({
           ? `${clean} was already present`
           : `Marked ${clean}`,
         pending: null,
+        history: result.already_present
+          ? get().history
+          : [entry(clean, null, 'manual', 1, ''), ...get().history].slice(0, 100),
       })
       await get().refreshRows()
     } catch (error) {
@@ -319,7 +439,22 @@ export const useStore = create<State>((set, get) => ({
     set({
       notice: result.ok ? `Undid ${result.roll_number}` : (result.reason ?? 'Nothing to undo'),
     })
-    if (result.ok && result.roll_number) highlight(result.roll_number, set)
+    if (result.ok && result.roll_number) {
+      highlight(result.roll_number, set)
+      // Grey the row out in place rather than removing it: seeing what was
+      // undone is more useful than a row silently vanishing.
+      const undoneRoll = result.roll_number
+      let marked = false
+      set({
+        history: get().history.map((h) => {
+          if (!marked && h.rollNumber === undoneRoll && !h.undone) {
+            marked = true
+            return { ...h, undone: true }
+          }
+          return h
+        }),
+      })
+    }
     await get().refreshRows()
   },
 
@@ -340,13 +475,13 @@ export const useStore = create<State>((set, get) => ({
   },
 
   async reprocessLast() {
-    const { history, session } = get()
-    const last = history[0]
+    const { recognitions, session } = get()
+    const last = recognitions[0]
     if (!last || !session) {
       set({ notice: 'Nothing to reprocess' })
       return
     }
-    const result = await api.recognizeText(last.result.transcript, session.id, false)
+    const result = await api.recognizeText(last.transcript, session.id, false)
     set({ current: result, pending: needsUser(result) ? result : null })
   },
 
@@ -377,6 +512,24 @@ export const useStore = create<State>((set, get) => ({
 }))
 
 // ------------------------------------------------------------- helpers -----
+function entry(
+  rollNumber: string,
+  name: string | null,
+  source: HistoryEntry['source'],
+  confidence: number,
+  transcript: string,
+): HistoryEntry {
+  return {
+    id: `${source}-${rollNumber}-${Date.now()}`,
+    rollNumber,
+    name,
+    at: Date.now(),
+    confidence,
+    source,
+    transcript,
+  }
+}
+
 function needsUser(result: RecognitionResult): boolean {
   return result.decision === 'needs_confirmation' || result.decision === 'ambiguous'
 }
@@ -401,6 +554,18 @@ function handleServerEvent(
       set({ partial: '', speaking: true })
       break
 
+    // Sent the moment an utterance leaves the endpointer for the recogniser.
+    // Showing it immediately is what makes continuous reading feel responsive:
+    // the user gets confirmation that the utterance landed without waiting for
+    // the model.
+    case 'processing':
+      set({ processing: true, queued: event.queued })
+      break
+
+    case 'backlog':
+      set({ queued: event.queued })
+      break
+
     case 'partial':
       set({ partial: event.transcript })
       break
@@ -410,12 +575,33 @@ function handleServerEvent(
       set({
         current: result,
         partial: '',
+        processing: false,
+        queued: event.queued ?? 0,
+        lastLatencyMs: event.total_latency_ms ?? result.latency_ms ?? null,
         pending: needsUser(result) ? result : null,
-        history: [{ result, at: Date.now() }, ...get().history].slice(0, 50),
+        recognitions: [result, ...get().recognitions].slice(0, 50),
       })
+
       if (result.candidate && result.decision !== 'empty') {
         highlight(result.candidate.roll_number, set)
       }
+
+      // Marked automatically: add to the visible history immediately rather
+      // than waiting for the roster refresh, so the tape keeps up with speech.
+      if (result.marked && result.candidate) {
+        const marked: HistoryEntry = {
+          id: result.recognition_id,
+          rollNumber: result.candidate.roll_number,
+          name: result.candidate.name,
+          at: Date.now(),
+          confidence: result.confidence,
+          source: 'voice',
+          transcript: result.transcript,
+          latencyMs: event.total_latency_ms ?? result.latency_ms,
+        }
+        set({ history: [marked, ...get().history].slice(0, 100) })
+      }
+
       if (result.marked || result.already_present) {
         void get().refreshRows()
       }

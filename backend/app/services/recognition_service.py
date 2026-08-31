@@ -75,6 +75,25 @@ class RecognitionService:
             self._profile_cache[group_id] = self.roster.profile(group_id)
         return self._profile_cache[group_id]
 
+    def roll_lengths(self, group_id: Optional[int]) -> set:
+        """Identifier lengths this roster uses.
+
+        Learned, never configured: a cohort with both 7- and 8-character roll
+        numbers must accept both, and the only reliable source for that is the
+        roster itself.
+        """
+        if group_id is None:
+            return set()
+        lengths = self.roster_profile(group_id).lengths
+        if lengths:
+            return lengths
+        return {
+            n
+            for n in range(
+                self.settings.roll_min_length, self.settings.roll_max_length + 1
+            )
+        }
+
     def invalidate_profile(self, group_id: Optional[int] = None) -> None:
         if group_id is None:
             self._profile_cache.clear()
@@ -83,7 +102,7 @@ class RecognitionService:
 
     # ---------------------------------------------------------- recognise --
     def build_lattice(self, transcript: str, group_id: Optional[int]) -> Lattice:
-        lattice = normalize(transcript, roll_length=self.settings.roll_length)
+        lattice = normalize(transcript, roll_lengths=self.roll_lengths(group_id))
         if group_id is not None:
             lattice = self.roster_profile(group_id).constrain(lattice)
         return lattice
@@ -103,18 +122,19 @@ class RecognitionService:
         """
         lattice = self.build_lattice(transcript, group_id)
         students = self.roster.students(group_id)
+        lengths = self.roll_lengths(group_id)
         result = match(
             lattice,
             students,
             model=self.confusion_model(),
             asr_confidence=asr_confidence,
-            roll_length=self.settings.roll_length,
+            roll_lengths=lengths,
         )
         decision = decide(
             result,
             thresholds=self.thresholds(),
             already_present=already_present or set(),
-            roll_length=self.settings.roll_length,
+            roll_lengths=lengths,
         )
         return lattice, result, decision
 

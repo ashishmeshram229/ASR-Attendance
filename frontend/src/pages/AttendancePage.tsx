@@ -3,6 +3,7 @@
 import { useRef } from 'react'
 
 import { DebugPanel } from '@/components/DebugPanel'
+import { HistoryPanel } from '@/components/HistoryPanel'
 import { ManualEntry } from '@/components/ManualEntry'
 import { MicControls } from '@/components/MicControls'
 import { RecognitionPanel } from '@/components/RecognitionPanel'
@@ -45,6 +46,7 @@ export function AttendancePage({ onChangeView }: { onChangeView: (v: string) => 
       </div>
 
       <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+        <HistoryPanel />
         <MicControls />
 
         <section className="card space-y-2 p-4">

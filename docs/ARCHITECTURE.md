@@ -2,8 +2,9 @@
 
 ## The problem, stated precisely
 
-Given an utterance, decide which of ~40–250 known 8-character strings the
-speaker meant — or decide that they did not mean any of them.
+Given an utterance, decide which of ~40–250 known alphanumeric identifiers the
+speaker meant — or decide that they did not mean any of them. Their length and
+character shape are learned from the roster, not assumed.
 
 That framing matters. It is a **constrained classification** problem, not a
 transcription problem, and almost every design choice below follows from
@@ -79,8 +80,8 @@ readings and picks the combination that yields a well-formed roll number.
 ## The positional prior
 
 Real roll numbers are not arbitrary strings. In the roster this was built
-against, every entry matches `LLDDLDDD`, and each position draws from a small
-alphabet:
+against, 243 of 244 entries match `LLDDLDDD`, and each position draws from a
+small alphabet:
 
 ```
 position 0  letter  ABCDEGHIMNOP
@@ -91,6 +92,16 @@ position 5  digit   01234689
 `RosterProfile` learns this from whatever roster is loaded — it is never
 hard-coded, and a roster with no consistent shape simply produces a permissive
 profile that changes nothing.
+
+**Length is learned too.** Rosters mix formats: the real sheet has one
+seven-character entry among 243 eight-character ones, and pinning a single
+length would have silently lost that student. So the profile is a *family* of
+per-length groups, each with its own alphabet and shape, and a lattice is judged
+against the group for its own length. The matcher decides positional-versus-edit-
+distance scoring **per candidate**, so a 7-character entry and an 8-character
+entry are each scored the right way against the same utterance. Length also
+feeds back into normalisation: the token `"ee"` resolves to `EE` for an
+8-character roster and `E` for a 7-character one.
 
 Applying it before matching resolves whole classes of ambiguity for free: at a
 digits-only position, a spoken "oh" is the digit `0`, and the letter reading is
@@ -198,6 +209,26 @@ Three mechanisms:
 
 The noise floor adapts only while idle, so a long vowel cannot drag the floor up
 and deafen the detector mid-utterance.
+
+## Throughput: why there is a queue
+
+The obvious implementation transcribes inline, inside the WebSocket receive
+loop. That is wrong for how this application is actually used. Reading a
+register means speaking continuously, and an inline `await transcribe(...)`
+stops the loop calling `websocket.receive()` for the whole inference — a second
+or more during which incoming audio backs up in the socket buffer and the level
+meter freezes. Nothing is *lost* (the detector is driven by samples, not
+wall-clock), but the application looks hung exactly when the user is going
+fastest.
+
+So the receive loop only ever does cheap work: read frames, run the endpointer,
+push finished utterances onto a queue. A worker task drains that queue and
+transcribes. The queue is unbounded on purpose — back-pressure here would mean
+discarding a student's roll number, which is never the right trade — and its
+depth is reported to the UI so a backlog is visible rather than mysterious.
+
+This does not make inference faster. It makes the application honest about what
+it is doing, and it stops intake and recognition contending for the same thread.
 
 ### Why partial results are off by default
 

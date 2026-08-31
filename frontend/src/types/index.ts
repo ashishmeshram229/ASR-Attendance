@@ -126,7 +126,8 @@ export interface AppSettings {
   personalization_enabled: boolean
   asr_model_size: string
   asr_engine: string
-  roll_length: number
+  roll_min_length: number
+  roll_max_length: number
 }
 
 export interface AsrStatus {
@@ -170,16 +171,30 @@ export interface SystemInfo {
   }
 }
 
-export interface RosterProfileInfo {
+export interface PositionInfo {
+  index: number
+  class: 'D' | 'L' | 'M'
+  alphabet: string
+  distinct: number
+}
+
+export interface LengthGroupInfo {
   length: number
   size: number
   pattern: string
-  positions: {
-    index: number
-    class: 'D' | 'L' | 'M'
-    alphabet: string
-    distinct: number
-  }[]
+  positions: PositionInfo[]
+}
+
+/** Rosters mix formats, so the profile is a family of per-length groups. */
+export interface RosterProfileInfo {
+  size: number
+  lengths: number[]
+  dominant_length: number | null
+  pattern: string
+  groups: LengthGroupInfo[]
+  /** The dominant group, flattened — what the UI shows by default. */
+  length: number | null
+  positions: PositionInfo[]
 }
 
 export interface AttendanceEvent {
@@ -225,12 +240,17 @@ export type ServerEvent =
   | { type: 'ready'; asr: AsrStatus; prompt_active: boolean; sample_rate: number }
   | { type: 'level'; db: number; noise_floor_db: number; speech: boolean }
   | { type: 'speech_start' }
+  | { type: 'processing'; duration_ms: number; queued: number }
+  | { type: 'backlog'; queued: number }
   | { type: 'partial'; transcript: string; duration_ms: number }
   | {
       type: 'recognition'
       result: RecognitionResult
-      audio_duration_ms: number
-      asr_latency_ms: number
+      audio_duration_ms?: number
+      asr_latency_ms?: number
+      /** End of speech to answer — the delay the user actually feels. */
+      total_latency_ms?: number
+      queued?: number
     }
   | { type: 'listening'; listening: boolean }
   | { type: 'configured' }

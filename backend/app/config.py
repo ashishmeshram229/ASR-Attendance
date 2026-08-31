@@ -47,7 +47,13 @@ class Settings(BaseSettings):
     frontend_dist: Path = REPO_ROOT / "frontend" / "dist"
 
     # -- roll-number format ------------------------------------------------
-    roll_length: int = 8
+    #: Roll-number lengths are **learned from the roster**, not configured.
+    #: Real cohorts mix formats -- the sheet this was built against has 243
+    #: eight-character entries and one seven-character entry -- so pinning a
+    #: single length would reject valid students.  These bounds only decide
+    #: what is plausible enough to import at all.
+    roll_min_length: int = 4
+    roll_max_length: int = 16
     roll_alphabet: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
     # -- ASR ---------------------------------------------------------------
@@ -67,7 +73,14 @@ class Settings(BaseSettings):
     # -- audio / endpointing -----------------------------------------------
     sample_rate: int = 16000
     #: Trailing silence that ends an utterance, in milliseconds.
-    silence_timeout_ms: int = 700
+    #:
+    #: This is dead time on every single roll number, so it is the one latency
+    #: cost fully under our control (inference time is not).  400 ms is short
+    #: enough to feel immediate when reading a register continuously, and the
+    #: 220 ms hangover still absorbs the pauses *inside* a spelled identifier,
+    #: giving roughly 620 ms of tolerance for a mid-utterance gap.  Raise it if
+    #: you spell slowly and deliberately.
+    silence_timeout_ms: int = 400
     #: Speech shorter than this is treated as a cough, not a roll number.
     min_utterance_ms: int = 350
     #: Hard cap so a stuck microphone cannot buffer forever.

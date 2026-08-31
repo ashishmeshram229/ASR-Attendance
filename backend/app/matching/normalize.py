@@ -20,7 +20,7 @@ Design notes
 from __future__ import annotations
 
 import re
-from typing import List, Optional, Sequence, Tuple
+from typing import Iterable, List, Optional, Sequence, Set, Tuple
 
 from app.matching.lattice import ALPHABET, Lattice, certain
 from app.matching.vocab import (
@@ -37,7 +37,8 @@ from app.matching.vocab import (
     UNIT_WORDS,
 )
 
-ROLL_LENGTH = 8
+#: Fallback when no roster is loaded yet.  The roster is the real authority.
+DEFAULT_ROLL_LENGTHS = frozenset({8})
 
 _SEPARATORS = re.compile(r"[\s\-_.,;:/\\|()\[\]{}'\"!?*+=<>#@~`^%$]+")
 _TRAILING_JUNK = re.compile(r"[^A-Za-z0-9]+$")
@@ -129,14 +130,23 @@ def _has_numeric_neighbour(tokens: Sequence[str], i: int) -> bool:
     return False
 
 
-def normalize(text: str, *, roll_length: int = ROLL_LENGTH) -> Lattice:
+def normalize(
+    text: str,
+    *,
+    roll_lengths: Optional[Iterable[int]] = None,
+) -> Lattice:
     """Convert a transcript into a :class:`Lattice`.
 
-    ``roll_length`` is advisory: it is used only to decide how aggressively to
-    trust contextual digit words, never to truncate or pad the result.  A
-    lattice whose length differs from the expected roll length is a legitimate
-    (and informative) outcome -- the matcher handles it via edit distance.
+    ``roll_lengths`` is the set of identifier lengths the roster actually uses.
+    It is advisory: it is used only to choose between equally plausible readings
+    of a length-ambiguous token, never to truncate or pad the result.  A lattice
+    whose length matches nothing is a legitimate (and informative) outcome --
+    the matcher handles it via edit distance.
+
+    Rosters mix formats, so this takes a *set*: a roster with both 7- and
+    8-character entries accepts either without preferring one.
     """
+    lengths: Set[int] = {int(n) for n in (roll_lengths or DEFAULT_ROLL_LENGTHS) if n}
     tokens = tokenize(text)
     segments: List[List[List[dict]]] = []
     unknown: List[str] = []
@@ -187,7 +197,7 @@ def normalize(text: str, *, roll_length: int = ROLL_LENGTH) -> Lattice:
             segments.append(options)
         i += 1
 
-    chosen = _select_segments(segments, roll_length)
+    chosen = _select_segments(segments, lengths)
 
     lattice = Lattice()
     lattice.unknown_tokens = unknown
@@ -198,9 +208,9 @@ def normalize(text: str, *, roll_length: int = ROLL_LENGTH) -> Lattice:
 
 
 def _select_segments(
-    segments: List[List[List[dict]]], roll_length: int
+    segments: List[List[List[dict]]], roll_lengths: Set[int]
 ) -> List[dict]:
-    """Choose one reading per token, preferring a total of ``roll_length``.
+    """Choose one reading per token, preferring a total the roster can use.
 
     Some spoken tokens are ambiguous in *length*, not just in content: the ASR
     token ``"ee"`` is either the single letter ``E`` (spelled aloud) or the two
@@ -213,7 +223,7 @@ def _select_segments(
     genuinely malformed utterance malformed rather than forcing it into shape.
     """
     primary = [d for seg in segments for d in seg[0]]
-    if len(primary) == roll_length:
+    if not roll_lengths or len(primary) in roll_lengths:
         return primary
 
     flexible = [i for i, seg in enumerate(segments) if len(seg) > 1]
@@ -233,7 +243,7 @@ def _select_segments(
             for idx, seg in enumerate(segments)
             for d in seg[picks.get(idx, 0)]
         ]
-        if len(combo) != roll_length:
+        if len(combo) not in roll_lengths:
             continue
         changes = bin(mask).count("1")
         if best_changes is None or changes < best_changes:

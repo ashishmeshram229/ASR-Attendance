@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, List, Optional, Set
+from typing import Dict, Iterable, List, Optional, Set
 
 from app.matching.matcher import Candidate, MatchResult
 
@@ -93,7 +93,7 @@ def decide(
     *,
     thresholds: DecisionThresholds,
     already_present: Optional[Set[str]] = None,
-    roll_length: int = 8,
+    roll_lengths: Optional[Iterable[int]] = None,
 ) -> DecisionResult:
     """Apply the safety policy to a :class:`MatchResult`."""
     already_present = already_present or set()
@@ -152,8 +152,12 @@ def decide(
 
     if confidence < thresholds.confirm_floor:
         if not result.length_ok:
+            expected = sorted({int(n) for n in (roll_lengths or [])})
+            wanted = (
+                " or ".join(str(n) for n in expected) if expected else "a roster length"
+            )
             reason = (
-                f"Heard {result.lattice_length} characters, expected {roll_length}"
+                f"Heard {result.lattice_length} characters, expected {wanted}"
             )
             decision = Decision.INVALID_FORMAT
         elif result.unknown_tokens:

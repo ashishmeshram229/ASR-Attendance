@@ -68,7 +68,7 @@ Two rules the layout enforces:
 | `test_attendance.py` | duplicates, undo semantics, provenance, event-log integrity |
 | `test_roster.py` | CSV/TSV/XLSX import, header detection, validation errors |
 | `test_end_to_end.py` | full pipeline via the mock engine, export, VAD |
-| `test_websocket.py` | the live audio path with real PCM frames |
+| `test_websocket.py` | the live audio path with real PCM frames, and that transcription never blocks audio intake |
 | `test_api.py` | HTTP surface |
 
 `MockEngine` replays scripted transcripts through the real pipeline, so the
@@ -117,13 +117,15 @@ mono float32 in `[-1, 1]` and returns a `Transcription` with a confidence in
 Benchmark it against the existing backends before making it a default. The
 `auto` resolution order is a reasonable guess, not a measurement.
 
-## Adding a roll-number format
+## Roll-number formats
 
-`VA_ROLL_LENGTH` handles length. The positional prior is learned automatically
-from whatever roster is loaded — nothing to configure.
+There is nothing to configure. Lengths and per-position alphabets are both
+learned from whatever roster is loaded, per length group, so a cohort mixing 7-
+and 8-character roll numbers works out of the box. `VA_ROLL_MIN_LENGTH` and
+`VA_ROLL_MAX_LENGTH` (4 and 16) only bound what is plausible enough to import.
 
 If your format has a fixed alphabet per position that the roster does not fully
-cover, the prior will be over-tight; lower `MIN_ROSTER_FOR_CHAR_CONSTRAINT` in
+cover, the prior will be over-tight; lower `MIN_GROUP_FOR_CHAR_CONSTRAINT` in
 `profile.py` or add the missing entries to the roster.
 
 ## Code style

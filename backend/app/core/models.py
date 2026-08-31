@@ -252,3 +252,5 @@ class SettingsPatch(BaseModel):
     personalization_enabled: Optional[bool] = None
     asr_model_size: Optional[str] = None
     asr_engine: Optional[str] = None
+    roll_min_length: Optional[int] = None
+    roll_max_length: Optional[int] = None

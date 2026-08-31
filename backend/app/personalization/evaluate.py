@@ -39,6 +39,14 @@ from app.matching.normalize import normalize
 from app.matching.profile import RosterProfile
 
 
+def _roll_of(entry) -> str:
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        return str(entry.get("roll_number", ""))
+    return str(getattr(entry, "roll_number", ""))
+
+
 def character_accuracy(predicted: str, truth: str) -> float:
     """Positional agreement, penalising length mismatch."""
     if not truth:
@@ -65,6 +73,11 @@ def evaluate_transcripts(
         auto_confirm_enabled=settings.auto_confirm_enabled,
     )
 
+    # Lengths come from the roster or the profile -- never from a setting.
+    lengths = set(profile.lengths) if profile is not None else set()
+    if not lengths:
+        lengths = {len(_roll_of(entry)) for entry in roster}
+
     total = len(cases)
     if total == 0:
         return EvaluationMetrics(label=label)
@@ -80,13 +93,11 @@ def evaluate_transcripts(
     failures: List[Dict] = []
 
     for transcript, truth in cases:
-        lattice = normalize(transcript, roll_length=settings.roll_length)
+        lattice = normalize(transcript, roll_lengths=lengths)
         if profile is not None:
             lattice = profile.constrain(lattice)
-        result = match(
-            lattice, roster, model=model, roll_length=settings.roll_length
-        )
-        decision = decide(result, thresholds=thresholds)
+        result = match(lattice, roster, model=model, roll_lengths=lengths)
+        decision = decide(result, thresholds=thresholds, roll_lengths=lengths)
 
         predicted = decision.candidate.roll_number if decision.candidate else ""
         correct = predicted == truth

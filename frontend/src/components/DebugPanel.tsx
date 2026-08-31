@@ -12,7 +12,7 @@ export function DebugPanel() {
   const open = useStore((s) => s.debugOpen)
   const setOpen = useStore((s) => s.setDebugOpen)
   const current = useStore((s) => s.current)
-  const history = useStore((s) => s.history)
+  const recognitions = useStore((s) => s.recognitions)
 
   return (
     <section className="card">
@@ -121,23 +121,21 @@ export function DebugPanel() {
             <p className="text-slate-500">No recognition yet.</p>
           )}
 
-          {history.length > 1 && (
+          {recognitions.length > 1 && (
             <div>
               <p className="mb-1 text-xs uppercase tracking-wider text-slate-500">
                 Recent
               </p>
               <ul className="space-y-1 font-mono text-xs">
-                {history.slice(0, 8).map((entry, index) => (
-                  <li key={entry.result.recognition_id + index} className="flex gap-2">
+                {recognitions.slice(0, 8).map((item, index) => (
+                  <li key={item.recognition_id + index} className="flex gap-2">
                     <span className="w-20 shrink-0 text-slate-200">
-                      {entry.result.candidate?.roll_number ?? '—'}
+                      {item.candidate?.roll_number ?? '—'}
                     </span>
                     <span className="w-14 shrink-0 text-slate-500">
-                      {(entry.result.confidence * 100).toFixed(0)}%
+                      {(item.confidence * 100).toFixed(0)}%
                     </span>
-                    <span className="truncate text-slate-600">
-                      {entry.result.transcript}
-                    </span>
+                    <span className="truncate text-slate-600">{item.transcript}</span>
                   </li>
                 ))}
               </ul>

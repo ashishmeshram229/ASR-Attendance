@@ -70,13 +70,18 @@ NOISE_UTTERANCES = [
 def load_roster(path: Path | None) -> List[str]:
     if path is None:
         prefixes = ["DA26M", "DA26C", "EE25S", "CE23S", "MM23B", "ED23D", "MA25H"]
-        return [f"{p}{i:03d}" for p in prefixes for i in range(1, 36)]
+        rolls = [f"{p}{i:03d}" for p in prefixes for i in range(1, 36)]
+        # A handful of 7-character entries, because real rosters mix formats.
+        rolls += [f"IC4538{i}" for i in range(1, 6)]
+        return rolls
     rolls: List[str] = []
     with path.open(newline="", encoding="utf-8-sig") as handle:
         for row in csv.reader(handle):
             for cell in row:
                 clean = "".join(c for c in cell.upper() if c.isalnum())
-                if len(clean) == 8:
+                # Any plausible length: rosters mix formats, and filtering to a
+                # single length here would quietly evaluate the wrong corpus.
+                if 4 <= len(clean) <= 16 and not clean.startswith("ROLL"):
                     rolls.append(clean)
                     break
     return rolls
@@ -94,6 +99,11 @@ def render(roll: str, style: str) -> str:
         return " ".join(
             NATO_NAMES[c] if c.isalpha() else DIGIT_NAMES.get(c, c) for c in roll
         )
+    # The "grouped" and "natural" styles describe how an LLDDLDDD identifier is
+    # spoken.  For any other shape they are meaningless, so fall back to a
+    # style that is always valid rather than slicing a string that is too short.
+    if style in ("grouped", "natural") and len(roll) != 8:
+        return render(roll, "spaced")
     if style == "grouped":
         tail = " ".join(DIGIT_NAMES.get(c, c) for c in roll[5:])
         return f"{roll[:2]} {roll[2:4]} {roll[4]} {tail}"
@@ -136,7 +146,7 @@ def render_loose(heard: str, style: str) -> str:
     """Render a possibly-multi-character corruption in the given style."""
     if style in ("glued",):
         return heard
-    if style in ("spaced",):
+    if style in ("spaced",) or (style in ("grouped", "natural") and len(heard) != 8):
         return " ".join(heard)
     parts = []
     for ch in heard:
@@ -244,6 +254,7 @@ def main() -> int:
     print("  MATCHING EVALUATION (synthetic ASR error model)")
     print("=" * 68)
     print(f"  Roster           : {len(rolls)} students, pattern {profile.pattern}")
+    print(f"  Roll lengths     : {sorted(profile.lengths)} (learned from the roster)")
     print(f"  Utterances       : {len(cases)} ({args.noise} of them pure noise)")
     print(f"  ASR slip rate    : {args.error_rate:.0%} per character")
 
