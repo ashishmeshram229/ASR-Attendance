@@ -1,0 +1,9 @@
+# Speech recognition backends -- installed separately by setup.sh so a failure
+# here degrades the app to manual entry instead of breaking the whole install.
+#
+# mlx-whisper: Apple Silicon only. Runs Whisper on the M-series GPU via Metal
+#              with unified memory. Fastest option on an M4.
+# faster-whisper: portable CPU fallback (CTranslate2, int8). Works everywhere.
+
+mlx-whisper>=0.4.0 ; sys_platform == "darwin" and platform_machine == "arm64"
+faster-whisper>=1.0.3
