@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Models -- large binaries, downloaded on demand
+models/
+*.bin
+*.safetensors
+*.ct2
+
+# Student data and recordings -- NEVER commit these
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/audio/
+data/calibration/
+data/sessions/
+data/roster/*.csv
+data/roster/*.xlsx
+!data/roster/sample_roster.csv
+*.wav
+attendance-sheet.xlsx
+.~lock.*
+
+# Local configuration
+.env
+.env.local
+
+# OS
+.DS_Store
+Thumbs.db
+._*
+
+# Editors
+.vscode/
+.idea/
+*.swp
