@@ -48,6 +48,32 @@ def test_alternative_headers_are_understood(ctx: AppContext) -> None:
     assert names["EE25S083"] == "A ANUSHA"
 
 
+def test_mislabelled_first_name_column_does_not_pollute_names(ctx: AppContext) -> None:
+    """A "First name" column that actually holds the roll number is a mislabel.
+
+    This is the exact shape of the real attendance sheet: column A is headed
+    "First name" but repeats the roll number, so a naive first+surname join
+    yields "AE23B036 Chinmay Borker" for every student.
+    """
+    data = (
+        b"First name,Surname,Roll No.,Attendance\n"
+        b"ae23b036,Chinmay Borker,ae23b036,\n"
+        b"da26m304,ABHINAV MISHRA,da26m304,\n"
+    )
+    result = ctx.roster_service.import_bytes(data, "attendance-sheet.csv", "Class M")
+    names = {s.roll_number: s.name for s in ctx.roster_service.students(result.roster_group_id)}
+    assert names["AE23B036"] == "Chinmay Borker"
+    assert names["DA26M304"] == "ABHINAV MISHRA"
+
+
+def test_name_falls_back_when_every_column_echoes_the_roll(ctx: AppContext) -> None:
+    data = b"First name,Surname,Roll No.\nda26m304,da26m304,da26m304\n"
+    result = ctx.roster_service.import_bytes(data, "r.csv", "Class N")
+    students = ctx.roster_service.students(result.roster_group_id)
+    assert students[0].roll_number == "DA26M304"
+    assert students[0].name == ""  # better empty than a duplicated roll number
+
+
 def test_headerless_file_is_still_importable(ctx: AppContext) -> None:
     data = b"DA26M001,One\nDA26M002,Two\nDA26M003,Three\n"
     result = ctx.roster_service.import_bytes(data, "r.csv", "Class E")

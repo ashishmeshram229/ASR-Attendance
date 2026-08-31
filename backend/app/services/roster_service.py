@@ -155,7 +155,7 @@ class RosterService:
                 continue
 
             roll = normalize_manual(raw)
-            name = self._compose_name(row, name_col, first_col, last_col)
+            name = self._compose_name(row, name_col, first_col, last_col, roll)
 
             if len(roll) != expected:
                 errors.append(
@@ -230,17 +230,44 @@ class RosterService:
         name_col: Optional[int],
         first_col: Optional[int],
         last_col: Optional[int],
+        roll: str = "",
     ) -> str:
+        """Build a display name, ignoring columns that merely repeat the roll number.
+
+        Real exports mislabel columns.  The sheet this was built against has a
+        column headed "First name" that actually contains the roll number, so a
+        naive first+surname join produces "AE23B036 Chinmay Borker" for every
+        student.  A name part that *is* the roll number is a mislabelled column,
+        not a name, so it is dropped.
+        """
+
         def cell(i: Optional[int]) -> str:
             return (row[i] or "").strip() if i is not None and i < len(row) else ""
 
+        def is_roll_echo(value: str) -> bool:
+            return bool(roll) and normalize_manual(value) == roll
+
         if name_col is not None:
             direct = cell(name_col)
-            if direct:
+            if direct and not is_roll_echo(direct):
                 return direct
-        parts = [cell(first_col), cell(last_col)]
-        joined = " ".join(p for p in parts if p).strip()
-        return joined
+
+        parts = [
+            part
+            for part in (cell(first_col), cell(last_col))
+            if part and not is_roll_echo(part)
+        ]
+        joined = " ".join(parts).strip()
+        if joined:
+            return joined
+
+        # Every candidate column echoed the roll number: prefer a non-empty
+        # cell elsewhere in the row over returning nothing at all.
+        for value in row:
+            text = (value or "").strip()
+            if text and not is_roll_echo(text) and normalize_manual(text) != roll:
+                return text
+        return ""
 
     # ------------------------------------------------------------- import --
     def import_bytes(

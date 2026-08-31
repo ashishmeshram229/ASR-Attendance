@@ -54,6 +54,11 @@ in front of a class.
    roll-number column by header name (`Roll No.`, `roll_number`, `Registration
    No`, …) and falls back to detecting it by shape. Every rejected row is
    reported with its line number and the reason.
+
+   It also tolerates mislabelled columns. Exports commonly head a column
+   "First name" while filling it with the roll number; a name part that *is*
+   the roll number is dropped rather than joined, so you get `Chinmay Borker`
+   and not `AE23B036 Chinmay Borker`.
 2. **Sessions → Start.** Name it and go.
 3. **Press Space, then read roll numbers aloud.**
 
